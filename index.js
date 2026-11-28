@@ -2,6 +2,8 @@
 // The upstream package exports a V1 plugin function; OpenCode V2 requires a
 // definition object with an id and a setup function. This adapter calls the V1
 // factory once and registers its hooks/tools on the V2 domains.
+import fs from "node:fs/promises"
+import path from "node:path"
 import TokenSaver, {
   evictMessages,
   evictionOptionsFromEnv,
@@ -78,10 +80,50 @@ const replaceToolResultText = (part, text) => {
   }
 }
 
+const artifactIdPattern = /^([A-Za-z0-9_-]{1,64})\.([0-9a-fA-F-]{36})$/
+
+// Query mode for output_slice: return only the lines matching a needle plus
+// surrounding context, so recovering one fact costs one small call instead of
+// paging through the whole artifact.
+const queryArtifact = async (root, artifactId, query, contextLines, maxLines) => {
+  const match = artifactIdPattern.exec(artifactId)
+  if (!match) throw new Error("Invalid token-saver artifact ID")
+  const text = await fs.readFile(path.join(root, match[1], `${match[2]}.log`), "utf8")
+  const lines = text.split(/\r\n|\r|\n/)
+  const needle = query.toLowerCase()
+  const hits = []
+  for (let index = 0; index < lines.length; index += 1) {
+    if (lines[index].toLowerCase().includes(needle)) hits.push(index)
+  }
+  if (hits.length === 0) {
+    return `[${artifactId}] no matches for "${query}" (${lines.length} lines)`
+  }
+  const selected = new Set()
+  for (const index of hits) {
+    const start = Math.max(0, index - contextLines)
+    const end = Math.min(lines.length - 1, index + contextLines)
+    for (let line = start; line <= end; line += 1) selected.add(line)
+  }
+  const body = []
+  let previous = -1
+  for (const index of [...selected].sort((left, right) => left - right)) {
+    if (body.length >= maxLines) {
+      body.push(`[… truncated at ${maxLines} lines …]`)
+      break
+    }
+    if (index > previous + 1) body.push(`[… lines ${previous + 2}–${index} omitted …]`)
+    body.push(`${String(index + 1).padStart(5)}: ${lines[index]}`)
+    previous = index
+  }
+  return `[${artifactId}] query "${query}": ${hits.length} matches, ${lines.length} lines total\n${body.join("\n")}`
+}
+
 export default {
   id: "token-saver",
   async setup(ctx) {
     const hooks = await TokenSaver()
+    const config = configFromEnv()
+    const store = new ArtifactStore(config)
 
     // V2 names the shell tool "shell"; the V1 plugin checks for "bash".
     const v1Tool = (tool) => (tool === "shell" ? "bash" : tool)
@@ -109,7 +151,12 @@ export default {
           { tool: v1Tool(event.tool), sessionID: event.sessionID, args: event.input },
           output,
         )
-        if (output.output !== text) {
+        // Never trade bytes for a pointer: if the "compacted" result is not
+        // actually smaller (tiny output, long single line), keep the original.
+        if (
+          output.output !== text &&
+          Buffer.byteLength(output.output) < Buffer.byteLength(text)
+        ) {
           event.result = replaceResultText(event.result, output.output)
         }
       })
@@ -133,7 +180,6 @@ export default {
     // eviction routine, then write any placeholder back to the V2 part.
     const eviction = evictionOptionsFromEnv()
     if (eviction) {
-      const store = new ArtifactStore(configFromEnv())
       await ctx.session.hook("context", async (event) => {
         const slots = []
         for (const message of event.messages ?? []) {
@@ -191,13 +237,25 @@ export default {
       if (tools?.output_slice) {
         editor.add({
           name: "output_slice",
-          description: tools.output_slice.description,
+          description:
+            "Retrieve lines from full tool output stored by token-saver compaction. Pass artifactId with startLine/maxLines to page, or with query to return only matching lines plus context.",
           input: {
             type: "object",
             properties: {
               artifactId: {
                 type: "string",
                 description: "Artifact ID from the [token-saver] header, e.g. session.<uuid>",
+              },
+              query: {
+                type: "string",
+                description:
+                  "Search the full output for this text (case-insensitive) and return matches with context instead of paging",
+              },
+              contextLines: {
+                type: "integer",
+                minimum: 0,
+                maximum: 20,
+                description: "Context lines around each query match (default 2)",
               },
               startLine: {
                 type: "integer",
@@ -208,13 +266,32 @@ export default {
                 type: "integer",
                 minimum: 1,
                 maximum: 1000,
-                description: "Maximum lines to return (default 200)",
+                description: "Maximum lines to return (default 200, 100 in query mode)",
               },
             },
             required: ["artifactId"],
             additionalProperties: false,
           },
-          execute: async (input) => ({ content: await tools.output_slice.execute(input) }),
+          execute: async (input) => {
+            if (typeof input.query === "string" && input.query.length > 0) {
+              try {
+                return {
+                  content: await queryArtifact(
+                    store.root,
+                    input.artifactId,
+                    input.query,
+                    input.contextLines ?? 2,
+                    input.maxLines ?? 100,
+                  ),
+                }
+              } catch (error) {
+                return {
+                  content: `token-saver error: ${error instanceof Error ? error.message : String(error)}`,
+                }
+              }
+            }
+            return { content: await tools.output_slice.execute(input) }
+          },
         })
       }
       if (tools?.stats) {

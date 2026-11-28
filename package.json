@@ -1,6 +1,6 @@
 {
   "name": "opencode-token-saver-v2",
-  "version": "0.4.0-v2-adapter.1",
+  "version": "0.4.0-v2-adapter.2",
   "private": true,
   "type": "module",
   "description": "OpenCode V2 compatibility adapter for @mhsenam/opencode-token-saver 0.4.0",

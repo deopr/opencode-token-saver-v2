@@ -19954,7 +19954,9 @@ var defaultConfig = {
   tailLines: 60,
   searchPerFile: 8,
   contextLines: 2,
-  retentionHours: 24,
+  // 30 days keeps artifacts (and cross-session dedup entries) retrievable for
+  // much longer; cleanup still bounds disk use by age.
+  retentionHours: 720,
   maxFileBytes: 16 * 1024 * 1024,
   dedup: true,
   dedupPreviewLines: 20,
@@ -20060,7 +20062,10 @@ var DedupIndex = class {
   retentionHours;
   entries;
   constructor(root, sessionId, retentionHours) {
-    this.filePath = path3.join(sessionDirectory(root, sessionId), indexFileName);
+    // Global index: identical output is deduplicated across sessions, not just
+    // within one. Entries still point at the original session's artifact, which
+    // output_slice resolves from the shared root.
+    this.filePath = path3.join(root, indexFileName);
     this.retentionHours = retentionHours;
   }
   async lookup(hash2) {
@@ -20286,7 +20291,9 @@ async function compactOutput(options) {
     const index = new DedupIndex(store.root, sessionId, options.config.retentionHours);
     const hash2 = outputHash(options.input);
     const existing = await index.lookup(hash2);
-    if (existing) {
+    // A cross-session entry can outlive the artifact it points at; only reuse it
+    // when the file is still on disk.
+    if (existing && await artifactExistsFactory(store.root)(existing.artifactId)) {
       const preview = options.input.replace(ansiPattern, "").split(/\r\n|\r|\n/).slice(0, options.config.dedupPreviewLines).join("\n");
       const stub = [
         `[token-saver] duplicate: identical output was already stored (artifactId=${existing.artifactId}, ${existing.lines} lines).`,
