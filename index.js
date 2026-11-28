@@ -11,6 +11,7 @@ import TokenSaver, {
   recordEvictFactory,
   configFromEnv,
   ArtifactStore,
+  recordStats,
 } from "./vendor/token-saver-v1.mjs"
 
 const textFromResult = (result) => {
@@ -98,6 +99,13 @@ const queryArtifact = async (root, artifactId, query, contextLines, maxLines) =>
   if (hits.length === 0) {
     return `[${artifactId}] no matches for "${query}" (${lines.length} lines)`
   }
+  await recordStats(root, {
+    type: "retrieve",
+    session: match[1],
+    artifactId,
+    startLine: hits[0] + 1,
+    maxLines,
+  })
   const selected = new Set()
   for (const index of hits) {
     const start = Math.max(0, index - contextLines)

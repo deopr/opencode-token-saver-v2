@@ -20645,4 +20645,4 @@ export {
   plugin_default as default
 };
 
-export { evictMessages, evictionOptionsFromEnv, artifactExistsFactory, recordEvictFactory, configFromEnv, ArtifactStore };
+export { evictMessages, evictionOptionsFromEnv, artifactExistsFactory, recordEvictFactory, configFromEnv, ArtifactStore, recordStats };
